@@ -1,0 +1,35 @@
+# /etc/containers/systemd/forgejo.container on the server. Loopback only: `tailscale serve`
+# brings the web (443) and git over ssh (2222) to the tailnet.
+[Unit]
+Description=Forgejo: a copy of all the git projects
+
+[Container]
+Image=codeberg.org/forgejo/forgejo:17-rootless
+ContainerName=forgejo
+AutoUpdate=registry
+PublishPort=127.0.0.1:3000:3000
+PublishPort=127.0.0.1:2222:2222
+Volume=/var/lib/forgejo/data:/var/lib/gitea:Z
+Environment=FORGEJO____APP_NAME=git
+Environment=FORGEJO__database__DB_TYPE=sqlite3
+Environment=FORGEJO__security__INSTALL_LOCK=true
+Environment=FORGEJO__service__DISABLE_REGISTRATION=true
+Environment=FORGEJO__service__REQUIRE_SIGNIN_VIEW=true
+Environment=FORGEJO__openid__ENABLE_OPENID_SIGNIN=false
+Environment=FORGEJO__repository__ENABLE_PUSH_CREATE_USER=true
+Environment=FORGEJO__repository__DEFAULT_PUSH_CREATE_PRIVATE=true
+Environment=FORGEJO__repository__FORCE_PRIVATE=true
+Environment=FORGEJO__actions__ENABLED=false
+Environment=FORGEJO__server__OFFLINE_MODE=true
+Environment=FORGEJO__server__START_SSH_SERVER=true
+Environment=FORGEJO__server__SSH_LISTEN_PORT=2222
+Environment=FORGEJO__server__SSH_PORT=2222
+EnvironmentFile=/etc/forgejo.env
+
+[Service]
+Restart=always
+RestartSec=3
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

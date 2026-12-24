@@ -1,0 +1,10 @@
+[Unit]
+Description=Run git-home every ten minutes
+
+[Timer]
+OnActiveSec=2min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

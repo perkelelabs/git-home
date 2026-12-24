@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Push the branches and tags of all own projects below ~/dev to the git server `git-home`.
+
+A timer runs this on each computer (deploy/client.sh installs it). A project is own when none of
+its remotes is on a web host, or one is of an owner in ~/.config/git-home/owners. A line there that
+starts with / leaves out a folder below ~/dev.
+The server makes a repository at its first push: ~/dev/a/b is git-home:<user>/a.b, with the login name of this computer
+
+  git-home            push what changed since the last run
+  git-home --all      compare all projects with the server
+  git-home status     what the last run could not push
+  git-home list       the projects and their names on the server
+"""
+import fcntl, getpass, hashlib, json, os, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+HOME = os.path.expanduser("~")
+DEV, STATE = f"{HOME}/dev", f"{HOME}/.local/state/git-home"
+SERVER, USER = "git-home", getpass.getuser()
+JUNK = {"target", "node_modules", ".venv", "venv", ".cache", "vendor", "third_party"}
+DEPTH = 4
+# No hook of a project runs, nothing asks, and no file in .git changes.
+GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"]
+ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+       "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15"}
+
+
+class Failed(Exception):
+    pass
+
+
+def git(repo, *args, check=True):
+    r = subprocess.run([*GIT, "-C", f"{DEV}/{repo}", *args], capture_output=True, env=ENV, stdin=subprocess.DEVNULL)
+    if check and r.returncode:
+        lines = [l for l in r.stderr.decode(errors="replace").splitlines() if l.strip()]
+        raise Failed(next((l for l in lines if re.search("error|fatal|rejected|denied", l)), (lines or ["?"])[-1]).strip())
+    return r.stdout.decode(errors="surrogateescape").strip() if r.returncode == 0 else ""
+
+
+def owners():
+    try:
+        return set(open(f"{HOME}/.config/git-home/owners").read().lower().split())
+    except FileNotFoundError:
+        return set()
+
+
+def projects(own):
+    for path, dirs, _ in os.walk(DEV):
+        repo = os.path.relpath(path, DEV)
+        if ".git" in dirs and repo != "." and is_own(repo, own):
+            yield repo
+        deep = repo != "." and repo.count("/") + 1 >= DEPTH
+        dirs[:] = [] if deep else sorted(d for d in dirs if d not in JUNK and d[0] != "." and f"/{os.path.normpath(f'{repo}/{d}')}" not in own and not os.path.islink(f"{path}/{d}"))
+
+
+def is_own(repo, own):
+    urls = git(repo, "config", "--get-regexp", r"^remote\..*\.url$", check=False).splitlines()
+    web = [m for m in (re.search(r"[@/ ]([\w-]+(?:\.[\w-]+)+)(?::\d+)?[:/]+([^/]+)(?:/|$)", u) for u in urls) if m]
+    return not web or any(m[2].lower() in own for m in web)
+
+
+def name_of(repo):
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", repo.replace("/", ".")).strip("-.") or "x"
+
+
+def refs(repo):
+    out = git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+    return dict(reversed(l.split(" ", 1)) for l in out.splitlines())
+
+
+def push(repo, name, everything):
+    """'same', 'pushed', 'empty' (no commits), or 'waits' when the server has commits that this computer does not have."""
+    # A copy of a repository with no commits can lack the empty directories that git needs.
+    mine = refs(repo) if os.path.isdir(f"{DEV}/{repo}/.git/objects") else {}
+    if not mine:
+        return "empty"
+    head = git(repo, "symbolic-ref", "-q", "HEAD", check=False)
+    seen, state = f"{STATE}/seen/{name}", hashlib.sha256(json.dumps(sorted(mine.items())).encode()).hexdigest()
+    if not everything and os.path.exists(seen) and open(seen).read() == state:
+        return "same"
+    url = f"{SERVER}:{USER}/{name}.git"
+    r = subprocess.run([*GIT, "ls-remote", "--refs", url], capture_output=True, env=ENV, stdin=subprocess.DEVNULL)
+    if r.returncode and b"not found" not in r.stderr.lower() and b"not exist" not in r.stderr.lower() and b"cannot find" not in r.stderr.lower():
+        raise Failed((r.stderr.decode(errors="replace").strip().splitlines() or ["?"])[0])
+    theirs = dict(reversed(l.split("\t", 1)) for l in r.stdout.decode(errors="surrogateescape").splitlines())
+    specs, waits = [], False
+    for ref, new in mine.items():
+        old = theirs.get(ref)
+        if old == new:
+            continue
+        # Another computer pushed commits that are not here yet: the sync brings them, or it has
+        # pushed the newer state. A commit that is here and not in the branch was rewritten here.
+        if old and subprocess.run([*GIT, "-C", f"{DEV}/{repo}", "cat-file", "-e", old], capture_output=True, env=ENV).returncode:
+            waits = True
+        elif old and not git(repo, "merge-base", old, new, check=False) == old and git(repo, "merge-base", old, new, check=False) == new:
+            waits = True  # the server is ahead of this branch
+        else:
+            specs.append((f"+{ref}:{ref}", f"--force-with-lease={ref}:{old or ''}"))
+    # The first branch becomes the default one of a new repository.
+    specs.sort(key=lambda s: s[0] != f"+{head}:{head}")
+    if specs and not theirs:
+        first = ["push", "--no-verify", "-q", url, specs.pop(0)[0][1:]]
+        try:
+            git(repo, *first)
+        except Failed:  # the push that makes the repository can end with a protocol error
+            git(repo, *first)
+    for i in range(0, len(specs), 200):
+        part = specs[i:i + 200]
+        git(repo, "push", "--no-verify", "-q", *[lease for _, lease in part], url, *[spec[1:] for spec, _ in part])
+    if not waits:
+        os.makedirs(os.path.dirname(seen), exist_ok=True)
+        open(seen, "w").write(state)
+    return "waits" if waits else "pushed" if specs or not theirs else "same"
+
+
+def main():
+    if sys.argv[1:] == ["status"]:
+        try:
+            last = json.load(open(f"{STATE}/last.json"))
+        except FileNotFoundError:
+            sys.exit("no run yet")
+        print(f"{last['projects']} projects")
+        for kind in "failed", "waits", "empty":
+            for repo, why in sorted(last[kind].items()):
+                print(f"{kind}: {repo}: {why}" if why else f"{kind}: {repo}")
+        sys.exit(1 if last["failed"] else 0)
+    names, clash = {}, {}
+    for repo in projects(owners()):
+        name = name_of(repo)
+        if name.lower() in names:
+            clash[repo] = f"the same name as {names[name.lower()][0]}"
+        else:
+            names[name.lower()] = (repo, name)
+    if sys.argv[1:] == ["list"]:
+        for repo, name in names.values():
+            print(f"{repo}\t{SERVER}:{USER}/{name}")
+        return
+    if sys.argv[1:] not in ([], ["--all"]):
+        sys.exit(__doc__)
+    os.makedirs(STATE, exist_ok=True)
+    lock = open(f"{STATE}/lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("it runs already")
+    result = {"projects": len(names), "failed": clash, "waits": {}, "empty": {}, "pushed": {}}
+
+    def one(item):
+        try:
+            return item[0], push(*item, bool(sys.argv[1:])), ""
+        except Failed as e:
+            return item[0], "failed", str(e)
+
+    with ThreadPoolExecutor(4) as pool:
+        for repo, how, why in pool.map(one, names.values()):
+            if how != "same":
+                result[how][repo] = why
+                if how != "empty":
+                    print(f"{how}: {repo} {why}".strip(), flush=True)
+    json.dump(result, open(f"{STATE}/last.json.new", "w"), indent=1)
+    os.replace(f"{STATE}/last.json.new", f"{STATE}/last.json")
+
+
+main()

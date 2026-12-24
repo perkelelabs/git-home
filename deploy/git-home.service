@@ -1,0 +1,9 @@
+[Unit]
+Description=Push the git projects to the own git server
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/git-home
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=2h
