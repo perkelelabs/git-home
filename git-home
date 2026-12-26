@@ -20,7 +20,7 @@ SERVER, USER = "git-home", getpass.getuser()
 JUNK = {"target", "node_modules", ".venv", "venv", ".cache", "vendor", "third_party"}
 DEPTH = 4
 # No hook of a project runs, nothing asks, and no file in .git changes.
-GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"]
+GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never"]
 ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
        "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15"}
 
