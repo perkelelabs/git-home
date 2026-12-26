@@ -113,6 +113,18 @@ def push(repo, name, everything):
     return "waits" if waits else "pushed" if specs or not theirs else "same"
 
 
+def push_kept(repo, name):
+    """The versions that `tandem keep` made of what is not committed: refs/keep/<computer>/."""
+    out = git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/keep", check=False)
+    seen = f"{STATE}/seen-kept/{name}"
+    if not out or os.path.exists(seen) and open(seen).read() == out:
+        return
+    # Each version has the one before it as a parent. An older one than on the server is refused.
+    git(repo, "push", "--no-verify", "-q", f"{SERVER}:{USER}/{name}.git", "refs/keep/*:refs/keep/*")
+    os.makedirs(os.path.dirname(seen), exist_ok=True)
+    open(seen, "w").write(out)
+
+
 def main():
     if sys.argv[1:] == ["status"]:
         try:
@@ -147,7 +159,9 @@ def main():
 
     def one(item):
         try:
-            return item[0], push(*item, bool(sys.argv[1:])), ""
+            how = push(*item, bool(sys.argv[1:]))
+            push_kept(*item)
+            return item[0], how, ""
         except Failed as e:
             return item[0], "failed", str(e)
 
