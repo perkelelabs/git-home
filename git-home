@@ -114,7 +114,7 @@ def push(repo, name, everything):
 
 
 def push_kept(repo, name):
-    """The versions that `tandem keep` made of what is not committed: refs/keep/<computer>/."""
+    """The versions that `osmosis keep` made of what is not committed: refs/keep/<computer>/."""
     out = git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/keep", check=False)
     seen = f"{STATE}/seen-kept/{name}"
     if not out or os.path.exists(seen) and open(seen).read() == out:

@@ -10,7 +10,7 @@ tailnet. GitHub stays for what is shared; nothing goes there by itself.
 - `~/dev/a/b` is `git-home:<user>/a.b`. Get a project on a new computer: `git clone git-home:<user>/a.b`.
 - A branch on the server never goes back to an older commit: a computer that is behind "waits". A
   rewritten branch replaces the old one, and the server keeps the old commits in its reflog for 90 days.
-- What is not committed is in it as versions (`refs/keep/`), when `tandem keep` runs on the computer.
+- What is not committed is in it as versions (`refs/keep/`), when `osmosis keep` runs on the computer.
 - Not in it: stashes, what git ignores, and files of Git LFS (their push needs the hook of LFS).
 - Deleted branches and projects stay on the server.
 
